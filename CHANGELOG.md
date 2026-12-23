@@ -2,6 +2,10 @@
 
 ## Non publié
 
+- Analyse IA : le format imposé au moteur lie maintenant le verdict à ses listes (aucun constat pour un OK, constat et hypothèse pour un KO, contexte manquant pour un INSUFFICIENT_CONTEXT). Le modèle remplissait souvent des constats « tout va bien », que Katsuyu refuse : l'analyse échouait alors que le verdict était bon. La consigne ne change pas, car y écrire cette règle rendait Ministral sensible aux instructions placées dans les journaux.
+- Analyse IA : quand une réponse est refusée, la demande de correction nomme la règle enfreinte. Elle n'indiquait que `value_error` pour les règles qui lient plusieurs champs.
+- Comparatif de modèles : même consigne, mêmes bornes et même validation que la production, 18 cas plus difficiles (`cases-hard.json`) et 10 cas d'instructions piégées ou d'état sain (`cases-injection.json`).
+
 ## [0.15.0] — 2026-12-23 — Entretien
 
 - Entretien : `handlers.py` devient un paquet, avec un fichier par famille de travaux (journaux, sauvegardes, santé, historique). Aucun changement de comportement.

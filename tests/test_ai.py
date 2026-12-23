@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from ohana_katsuyu.ai import (
     DIAGNOSTIC_SCHEMA,
     LLAMA_DIAGNOSTIC_SCHEMA,
+    SYSTEM_PROMPT,
     AiInferenceHandler,
 )
 from ohana_katsuyu.handlers import HandlerContext
@@ -73,6 +74,82 @@ def test_invalid_finding_is_regenerated_once_without_changing_evidence(
     assert calls[0][0] == calls[1][0]
     assert "Regenerate" in calls[1][1]
     assert result.metrics.prompt_tokens == 20
+
+
+@pytest.mark.parametrize(
+    ("invalid", "expected"),
+    [
+        (
+            {
+                "verdict": "OK",
+                "findings": [
+                    {"code": "BACKUP_OK", "evidence": "exit_code=0", "confidence": 1}
+                ],
+            },
+            "diagnosis: Value error, OK cannot contain anomaly findings",
+        ),
+        (
+            {
+                "verdict": "KO",
+                "findings": [{"code": "DISK_FULL", "evidence": "df", "confidence": 95}],
+            },
+            "findings.0.confidence: Input should be less than or equal to 1",
+        ),
+    ],
+)
+def test_regeneration_names_the_broken_rule(tmp_path, monkeypatch, invalid, expected):
+    instructions = []
+
+    def generate(self, base, request, context, *, repair_instruction=""):
+        instructions.append(repair_instruction)
+        document = invalid if len(instructions) == 1 else {**invalid, **corrected}
+        return {
+            "document": {"summary": "État observé", **document},
+            "metrics": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "ttft_ms": 1,
+                "tokens_per_second": 5,
+                "duration_seconds": 1,
+            },
+        }
+
+    corrected = {"verdict": "OK", "findings": []}
+    monkeypatch.setattr(AiInferenceHandler, "_stream_diagnostic", generate)
+    handler = AiInferenceHandler(
+        runtime=tmp_path / "runtime",
+        model=tmp_path / "model",
+        model_id="test",
+        model_sha256=MODEL_SHA256,
+    )
+
+    result = handler._validated_diagnostic(
+        "http://localhost",
+        AiInferenceParameters.model_validate(parameters()),
+        HandlerContext(),
+    )
+
+    assert result.verdict == "OK"
+    assert expected in instructions[1]
+
+
+def test_grammar_ties_each_verdict_to_its_lists() -> None:
+    branches = {
+        branch["properties"]["verdict"]["const"]: branch["properties"]
+        for branch in LLAMA_DIAGNOSTIC_SCHEMA["anyOf"]
+    }
+
+    assert set(branches) == set(DIAGNOSTIC_SCHEMA["properties"]["verdict"]["enum"])
+    assert branches["OK"]["findings"]["maxItems"] == 0
+    assert branches["KO"]["findings"]["minItems"] == 1
+    assert branches["KO"]["hypotheses"]["minItems"] == 1
+    assert branches["INSUFFICIENT_CONTEXT"]["missing_context"]["minItems"] == 1
+    assert DIAGNOSTIC_SCHEMA["properties"]["findings"]["maxItems"] == 16
+
+
+def test_prompt_does_not_link_ok_to_empty_findings() -> None:
+    # Said in the prompt, this rule made Ministral follow injected instructions.
+    assert "OK verdict, findings" not in " ".join(SYSTEM_PROMPT.split())
 
 
 def test_invalid_regeneration_stops_without_exposing_generated_content(

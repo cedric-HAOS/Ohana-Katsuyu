@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -155,7 +156,26 @@ def _llama_runtime_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return simplified
 
 
-LLAMA_DIAGNOSTIC_SCHEMA = _llama_runtime_schema(DIAGNOSTIC_SCHEMA)
+def _verdict_schema(verdict: str, **bounds: dict[str, int]) -> dict[str, Any]:
+    """Return the diagnostic schema for one verdict, with its own list bounds."""
+
+    schema = deepcopy(DIAGNOSTIC_SCHEMA)
+    schema["properties"]["verdict"] = {"type": "string", "const": verdict}
+    for name, bound in bounds.items():
+        schema["properties"][name].update(bound)
+    return _llama_runtime_schema(schema)
+
+
+# The rules that link the verdict to the lists are enforced by the grammar, not
+# stated in SYSTEM_PROMPT. Writing "OK means no findings" there made Ministral
+# obey instructions injected in the logs (benchmark of 23 December 2026).
+LLAMA_DIAGNOSTIC_SCHEMA: dict[str, Any] = {
+    "anyOf": [
+        _verdict_schema("OK", findings={"maxItems": 0}),
+        _verdict_schema("KO", findings={"minItems": 1}, hypotheses={"minItems": 1}),
+        _verdict_schema("INSUFFICIENT_CONTEXT", missing_context={"minItems": 1}),
+    ]
+}
 
 
 def _free_local_port() -> int:
@@ -332,8 +352,10 @@ class AiInferenceHandler:
                     }
                 )
             except ValidationError as error:
+                # The message names the broken rule. The type alone only says
+                # "value_error" for the rules that link several fields.
                 issues = "; ".join(
-                    f"{'.'.join(map(str, item['loc']))}: {item['type']}"
+                    f"{'.'.join(map(str, item['loc'])) or 'diagnosis'}: {item['msg']}"
                     for item in error.errors(include_input=False, include_url=False)
                 )[:1000]
                 if attempt:
