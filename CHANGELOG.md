@@ -2,6 +2,8 @@
 
 ## Non publié
 
+## [0.15.0] — 2026-12-23 — Entretien
+
 - Entretien : `handlers.py` devient un paquet, avec un fichier par famille de travaux (journaux, sauvegardes, santé, historique). Aucun changement de comportement.
 - Mise à jour automatique : `KatsuyuSetup.exe`, lancé avec les droits SYSTEM, n'est accepté que si `SHA256SUMS` est signé par la clé Ohana pour cette version. Une release remplacée depuis un compte GitHub piraté est refusée. La vérification utilise le client OpenSSH de Windows, présent par défaut.
 - Travaux : un signal de vie manqué (Agent injoignable ou erreur 5xx) ne fait plus échouer le travail en cours. Katsuyu continue et réessaie pendant 60 s, la durée du bail accordé par l'Agent ; au-delà, ou si l'Agent refuse, il abandonne sans déclarer d'échec et l'Agent peut relancer le travail. L'envoi du résultat est lui aussi réessayé.
