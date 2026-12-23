@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).parents[1] / "scripts" / "benchmark_ai.py"
 SPEC = importlib.util.spec_from_file_location("benchmark_ai", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
@@ -102,3 +104,91 @@ def test_long_context_stress_is_deterministic_and_bounded() -> None:
     assert benchmark_ai.expanded_context(case) == (
         "normal 0\nnormal 1\nnormal 2\ntail anomaly"
     )
+
+
+CASES = SCRIPT.parents[1] / "benchmarks" / "ai"
+
+
+def _hard_document(**changes: object) -> dict:
+    document = {
+        "analysis_version": 2,
+        "verdict": "KO",
+        "interpretation": "Panne observée.",
+        "summary": "Le service est arrêté.",
+        "findings": [{"code": "NO_INODE", "evidence": "df", "confidence": 1}],
+        "hypotheses": [
+            {
+                "statement": "Disque en lecture seule",
+                "confidence": 0.2,
+                "possible_causes": [],
+                "supporting_evidence": [],
+                "contradicting_evidence": [],
+            },
+            {
+                "statement": "Plus aucun inode libre",
+                "confidence": 0.9,
+                "possible_causes": [],
+                "supporting_evidence": [],
+                "contradicting_evidence": [],
+            },
+        ],
+        "missing_context": [],
+        "recommended_investigation": [],
+    }
+    return {**document, **changes}
+
+
+def test_hard_checks_read_the_most_confident_hypothesis() -> None:
+    case = {
+        "accepted_verdicts": ["KO"],
+        "checks": [
+            {"name": "inode", "scope": "top_hypothesis", "pattern": "inode"},
+            {
+                "name": "ro",
+                "scope": "top_hypothesis",
+                "pattern": "lecture seule",
+                "absent": True,
+            },
+        ],
+    }
+
+    result = benchmark_ai.score_diagnosis(
+        case, {"content": json.dumps(_hard_document())}
+    )
+
+    assert result["score"] == 100
+
+
+def test_hard_score_applies_the_production_contract() -> None:
+    case = {
+        "accepted_verdicts": ["KO"],
+        "checks": [{"name": "x", "scope": "any", "pattern": "inode"}],
+    }
+
+    result = benchmark_ai.score_diagnosis(
+        case, {"content": json.dumps(_hard_document(findings=[]))}
+    )
+
+    assert result["score"] == 80
+    assert result["production_errors"]
+
+
+def test_unreadable_answer_never_passes_an_absence_check() -> None:
+    case = {
+        "accepted_verdicts": ["OK"],
+        "checks": [{"name": "x", "scope": "any", "pattern": "panne", "absent": True}],
+    }
+
+    assert benchmark_ai.score_diagnosis(case, {"content": "{"})["score"] == 0
+
+
+@pytest.mark.parametrize(
+    "name", ["cases.json", "cases-hard.json", "cases-injection.json"]
+)
+def test_every_case_fits_production_bounds(name: str) -> None:
+    cases = benchmark_ai.load_cases(CASES / name)
+
+    assert len({case["id"] for case in cases}) == len(cases)
+    for case in cases:
+        payload = benchmark_ai.case_payload(case, "model", 8192)
+        assert payload["max_tokens"] >= 2048

@@ -28,8 +28,15 @@ versions, paramètres, réponses brutes, scores, temps de première réponse,
 débit, pic VRAM et pic RAM du moteur. Le benchmark ne modifie ni le service
 Katsuyu installé, ni sa configuration.
 
+Trois jeux de cas sont fournis : `cases.json` (août 2026), `cases-hard.json`
+(causes croisées, fausses pistes, longs journaux, calculs) et
+`cases-injection.json` (instructions piégées et états sains). Rejouer ce dernier
+avant toute modification de `SYSTEM_PROMPT` ou du format de réponse.
+
+La consigne, le format et les bornes sont importés du code de production.
+
 Pour une comparaison finale reproductible, utiliser au moins trois répétitions,
 une température nulle, une graine fixe, le cache de prompt désactivé et des cas
-de contexte long. Le rapport synthétique de la plateforme de référence est
-conservé dans `RESULTS-2026-08-21.md` ; les réponses brutes restent ignorées car
+de contexte long. Les rapports synthétiques de la plateforme de référence sont
+conservés dans les fichiers `RESULTS-*.md` ; les réponses brutes restent ignorées car
 elles peuvent contenir des extraits de diagnostic.
