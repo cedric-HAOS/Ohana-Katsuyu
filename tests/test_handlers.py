@@ -27,8 +27,8 @@ from ohana_katsuyu.handlers import (
     LogsInvestigateHandler,
     SystemHealthHandler,
     SystemMetrics,
-    _signature,
 )
+from ohana_katsuyu.handlers.logs import _signature
 
 
 @pytest.mark.parametrize("targeted", [False, True])
@@ -451,7 +451,7 @@ def test_logs_health_check_groups_and_compares_without_llm(monkeypatch) -> None:
         b"2026-08-24T09:02:00+00:00 INFO healthy\n"
     )
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen",
+        "ohana_katsuyu.handlers.logs.urlopen",
         lambda *_args, **_kwargs: io.BytesIO(content),
     )
     result = LogsHealthCheckHandler(_log_provider).execute(
@@ -492,7 +492,7 @@ def test_logs_health_check_keeps_bounded_home_assistant_entity_references(
         b"'sensor.linky_bleue_hp'\n"
     )
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen",
+        "ohana_katsuyu.handlers.logs.urlopen",
         lambda *_args, **_kwargs: io.BytesIO(content),
     )
 
@@ -764,7 +764,7 @@ def test_logs_investigate_returns_only_a_grouped_synthesis(monkeypatch) -> None:
         ]
     ).encode()
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen",
+        "ohana_katsuyu.handlers.logs.urlopen",
         lambda *_args, **_kwargs: io.BytesIO(content),
     )
     result = LogsInvestigateHandler(_log_provider).execute(
@@ -855,7 +855,7 @@ def test_logs_health_check_uses_supervisor_proxy_and_discovered_addon(
 
     socket = FakeWebSocket()
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.create_connection",
+        "ohana_katsuyu.handlers.logs.create_connection",
         lambda *_args, **_kwargs: socket,
     )
     requested_urls: list[str] = []
@@ -870,7 +870,7 @@ def test_logs_health_check_uses_supervisor_proxy_and_discovered_addon(
             )
         raise AssertionError(f"unexpected URL: {request.full_url}")
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.urlopen", fake_urlopen)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs.urlopen", fake_urlopen)
 
     def provider(*_args) -> dict[str, object]:
         return {
@@ -914,7 +914,7 @@ def test_logs_health_check_uses_supervisor_proxy_and_discovered_addon(
 
 
 def test_verbose_journal_dates_only_clock_only_addon_lines() -> None:
-    from ohana_katsuyu.handlers import _from_verbose_journal
+    from ohana_katsuyu.handlers.logs import _from_verbose_journal
 
     # The journal time is UTC; teleinfo2mqtt printed the Paris clock.
     assert _from_verbose_journal(
@@ -941,15 +941,15 @@ def test_verbose_journal_dates_only_clock_only_addon_lines() -> None:
 
 @pytest.mark.parametrize("line_count", [49999, 50000, 50001])
 def test_supervisor_line_cap_is_reported_even_below_byte_limit(monkeypatch, line_count):
-    monkeypatch.setattr("ohana_katsuyu.handlers._SUPERVISOR_LINES", 50_000)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs._SUPERVISOR_LINES", 50_000)
     content = b"INFO normal activity\n" * line_count
 
     def response(request, **kwargs):
         assert "lines=50001" in request.full_url
         return io.BytesIO(content)
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.urlopen", response)
-    from ohana_katsuyu.handlers import _DirectLogReader
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs.urlopen", response)
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     payload, truncated = _DirectLogReader._read_supervisor(
         "http://ha.test:8123", "private", [], 4 * 1024 * 1024, 5, verify_tls=True
@@ -963,9 +963,9 @@ def test_supervisor_byte_cap_distinguishes_exact_fit(monkeypatch, lines):
     # A 256-byte budget reads 16 times as much: 256 lines of 16 bytes.
     content = b"".join(b"INFO %010d\n" % index for index in range(lines))
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen", lambda *a, **k: io.BytesIO(content)
+        "ohana_katsuyu.handlers.logs.urlopen", lambda *a, **k: io.BytesIO(content)
     )
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     payload, truncated = _DirectLogReader._read_supervisor(
         "http://ha.test:8123", "private", [], 256, 5, verify_tls=True
@@ -980,12 +980,12 @@ def test_chatty_window_beyond_max_bytes_is_complete(monkeypatch):
     # 24 h window; the day is kept whole since Katsuyu only groups lines.
     from datetime import UTC, datetime
 
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     line = b"2026-09-28 12:00:00.000 INFO Z-Wave value updated on node 12 x\n"
     content = line * 2_000
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen", lambda *a, **k: io.BytesIO(content)
+        "ohana_katsuyu.handlers.logs.urlopen", lambda *a, **k: io.BytesIO(content)
     )
     payload, truncated = _DirectLogReader._read_supervisor(
         "http://ha.test:8123",
@@ -1006,12 +1006,12 @@ def test_supervisor_byte_cap_only_counts_the_window(monkeypatch):
     stale_frame = b"    at stale frame\n"
     recent = b"2026-09-28 11:44:30.453 ERROR (MainThread) [x] failed\n" * 10
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen",
+        "ohana_katsuyu.handlers.logs.urlopen",
         lambda *a, **k: io.BytesIO(old + stale_frame + recent),
     )
     from datetime import UTC, datetime
 
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     payload, truncated = _DirectLogReader._read_supervisor(
         "http://ha.test:8123",
@@ -1029,14 +1029,14 @@ def test_supervisor_byte_cap_only_counts_the_window(monkeypatch):
 def test_supervisor_fallback_is_incomplete_and_does_not_expose_error_secrets(
     monkeypatch,
 ):
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     def failure(*args, **kwargs):
         raise RuntimeError("access_token=privatePassword http://user:secret@ha.test/")
 
     monkeypatch.setattr(_DirectLogReader, "_read_supervisor", failure)
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen",
+        "ohana_katsuyu.handlers.logs.urlopen",
         lambda *a, **k: io.BytesIO(b"INFO Core started"),
     )
     reader = _DirectLogReader(
@@ -1062,13 +1062,13 @@ def _http_500(*_args, **_kwargs):
 
 
 def test_fallback_failure_names_both_attempts_without_secrets(monkeypatch) -> None:
-    from ohana_katsuyu.handlers import LogAccessError, _DirectLogReader
+    from ohana_katsuyu.handlers.logs import LogAccessError, _DirectLogReader
 
     def failure(*args, **kwargs):
         raise RuntimeError("access_token=privatePassword")
 
     monkeypatch.setattr(_DirectLogReader, "_read_supervisor", failure)
-    monkeypatch.setattr("ohana_katsuyu.handlers.urlopen", _http_500)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs.urlopen", _http_500)
     reader = _DirectLogReader(
         lambda *a: {
             "source": "ha-01",
@@ -1089,7 +1089,7 @@ def test_fallback_failure_names_both_attempts_without_secrets(monkeypatch) -> No
 def test_logs_health_check_keeps_other_sources_when_one_is_unreadable(
     monkeypatch,
 ) -> None:
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     monkeypatch.setattr(_DirectLogReader, "_read_supervisor", _http_500)
 
@@ -1104,7 +1104,7 @@ def test_logs_health_check_keeps_other_sources_when_one_is_unreadable(
             return descriptor
         return {**descriptor, "base_url": f"http://{source}.ohana.lan:8123"}
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.urlopen", urlopen_by_source)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs.urlopen", urlopen_by_source)
     result = LogsHealthCheckHandler(provider).execute(
         {
             "sources": ["ha-01", "zwave-01"],
@@ -1135,7 +1135,8 @@ def test_logs_health_check_keeps_other_sources_when_one_is_unreadable(
 
 
 def test_logs_health_check_still_propagates_cancellation(monkeypatch) -> None:
-    from ohana_katsuyu.handlers import JobCancelledError, _DirectLogReader
+    from ohana_katsuyu.handlers import JobCancelledError
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     def cancelled(*_args, **_kwargs):
         raise JobCancelledError("job cancelled by Tsunade")
@@ -1276,7 +1277,7 @@ def test_encrypt_uses_only_the_configured_age_binary(
         def kill(self) -> None:
             return None
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.subprocess.Popen", FakeProcess)
+    monkeypatch.setattr("ohana_katsuyu.handlers.backup.subprocess.Popen", FakeProcess)
     recipient = "age1" + "q" * 58
     result = BackupEncryptHandler(
         KatsuyuWorkspace(tmp_path), Path(r"C:\Tools\age.exe")
@@ -1349,7 +1350,7 @@ def test_infra_backup_fetches_and_returns_only_a_verified_remote_receipt(
                 "deleted_remote_backups": 1,
             }
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.subprocess.Popen", FakeProcess)
+    monkeypatch.setattr("ohana_katsuyu.handlers.backup.subprocess.Popen", FakeProcess)
     result = InfraBackupHandler(
         KatsuyuWorkspace(tmp_path),
         FakeTransfer(),  # type: ignore[arg-type]
@@ -1396,7 +1397,9 @@ def test_infra_backup_rejects_truncated_source_before_encryption(
         popen_called = True
         raise AssertionError("an incomplete source must never be encrypted")
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.subprocess.Popen", unexpected_popen)
+    monkeypatch.setattr(
+        "ohana_katsuyu.handlers.backup.subprocess.Popen", unexpected_popen
+    )
     with pytest.raises(ValueError, match="complete tar trailer"):
         InfraBackupHandler(
             KatsuyuWorkspace(tmp_path),
@@ -1490,7 +1493,7 @@ def test_clock_only_lines_from_earlier_days_stay_out_of_the_window() -> None:
 def test_clock_only_lines_are_dated_from_the_live_collection_time() -> None:
     from datetime import UTC, datetime
 
-    from ohana_katsuyu.handlers import _clock_only_times
+    from ohana_katsuyu.handlers.logs import _clock_only_times
 
     lines = [
         "23:58:00.000  WARN teleinfo2mqtt: before midnight",
@@ -1622,17 +1625,17 @@ def test_supervisor_line_cap_is_not_a_loss_when_the_window_is_covered(
 ):
     # LINKY-01 and ZWAVE-01 daily checks were always "truncated": the log
     # tail exceeded the line cap even when those lines spanned the whole day.
-    monkeypatch.setattr("ohana_katsuyu.handlers._SUPERVISOR_LINES", 50_000)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs._SUPERVISOR_LINES", 50_000)
     content = (
         b"2026-09-24T00:00:00+00:00 INFO dropped\n"
         + (oldest_kept.encode() + b" INFO kept\n") * 50_000
     )
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen", lambda *a, **k: io.BytesIO(content)
+        "ohana_katsuyu.handlers.logs.urlopen", lambda *a, **k: io.BytesIO(content)
     )
     from datetime import UTC, datetime
 
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     _payload, reported = _DirectLogReader._read_supervisor(
         "http://ha.test:8123",
@@ -1661,9 +1664,9 @@ def test_clock_only_addon_lines_can_cover_the_window(
     # was reported truncated even for a one-hour window.
     from datetime import UTC, datetime, timedelta
 
-    monkeypatch.setattr("ohana_katsuyu.handlers._SUPERVISOR_LINES", 50_000)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs._SUPERVISOR_LINES", 50_000)
 
-    from ohana_katsuyu.handlers import _DirectLogReader
+    from ohana_katsuyu.handlers.logs import _DirectLogReader
 
     oldest = datetime(2026, 9, 25, 20, 0)  # Paris wall clock
     content = b"".join(
@@ -1675,7 +1678,7 @@ def test_clock_only_addon_lines_can_cover_the_window(
     )
     newest = oldest + timedelta(milliseconds=1800 * 50_000)  # 26 September, 21:00
     monkeypatch.setattr(
-        "ohana_katsuyu.handlers.urlopen", lambda *a, **k: io.BytesIO(content)
+        "ohana_katsuyu.handlers.logs.urlopen", lambda *a, **k: io.BytesIO(content)
     )
 
     class Clock(datetime):
@@ -1683,7 +1686,7 @@ def test_clock_only_addon_lines_can_cover_the_window(
         def now(cls, tz=None):
             return datetime(2026, 9, 26, 19, 5, tzinfo=UTC)  # 21:05 in Paris
 
-    monkeypatch.setattr("ohana_katsuyu.handlers.datetime", Clock)
+    monkeypatch.setattr("ohana_katsuyu.handlers.logs.datetime", Clock)
     day, hour, minute = window_start_paris
     started = datetime(2026, 9, day, hour, minute, tzinfo=UTC) - timedelta(hours=2)
     assert newest.day == 26
@@ -1717,7 +1720,7 @@ def test_zone_less_home_assistant_times_are_paris_wall_clock() -> None:
     assert finding["last_at"] == "2026-09-25T12:50:32.001000Z"
     from datetime import datetime
 
-    from ohana_katsuyu.handlers import _parse_log_timestamp
+    from ohana_katsuyu.handlers.logs import _parse_log_timestamp
 
     assert _parse_log_timestamp("2026-12-01 10:00:00 winter") == datetime.fromisoformat(
         "2026-12-01T09:00:00+00:00"
@@ -1762,6 +1765,6 @@ def test_zone_less_home_assistant_times_are_paris_wall_clock() -> None:
     ],
 )
 def test_ohana_lifecycle_on_infra_01_is_not_an_anomaly(line: str, anomaly: bool):
-    from ohana_katsuyu.handlers import _is_log_anomaly
+    from ohana_katsuyu.handlers.logs import _is_log_anomaly
 
     assert _is_log_anomaly("infra-01", "2026-09-26T21:15:26+02:00 " + line) is anomaly
