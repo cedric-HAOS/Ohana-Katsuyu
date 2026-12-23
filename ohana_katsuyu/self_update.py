@@ -2,7 +2,8 @@
 
 The worker runs as SYSTEM (Task Scheduler), so it can install without a UAC
 prompt. It downloads KatsuyuSetup.exe from the official release, checks it
-against the release's SHA256SUMS and starts it in a separate one-shot task:
+against the release's SHA256SUMS, itself signed with the Ohana release key (a
+hijacked GitHub account cannot sign), and starts it in a separate one-shot task:
 the setup stops the worker, so it must not be one of its child processes.
 """
 
@@ -11,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +22,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from ohana_katsuyu import __version__
+from ohana_katsuyu.release_keys import RELEASE_KEYS
+from ohana_katsuyu.release_signature import (
+    SIGNATURE_FILENAME,
+    SUMS_FILENAME,
+    SignatureError,
+    signed_sums,
+)
 from ohana_katsuyu.status import LocalStatus, StatusStore
 from ohana_katsuyu.updates import refresh_update_status, version_key
 
@@ -33,12 +40,10 @@ RELEASE_BY_TAG_API = (
 )
 DOWNLOAD_PREFIX = f"https://github.com/{REPOSITORY}/releases/download/v{{version}}/"
 SETUP_ASSET = "KatsuyuSetup.exe"
-SUMS_ASSET = "SHA256SUMS"
 UPDATE_TASK_NAME = "Ohana-Katsuyu-Update"
 MAX_METADATA_BYTES = 512 * 1024
 MAX_SETUP_BYTES = 512 * 1024 * 1024
 RETRY_AFTER = timedelta(hours=24)
-_SUM_LINE = re.compile(r"^([0-9a-f]{64}) [ *](\S+)$")
 
 
 class UpdateError(RuntimeError):
@@ -88,21 +93,12 @@ def release_assets(
         name, url = asset.get("name"), asset.get("browser_download_url")
         if isinstance(name, str) and url == f"{prefix}{name}":
             assets[name] = url
-    missing = {SETUP_ASSET, SUMS_ASSET} - set(assets)
+    missing = {SETUP_ASSET, SUMS_FILENAME, SIGNATURE_FILENAME} - set(assets)
     if missing:
         raise UpdateError(
             "assets absents de la release : " + ", ".join(sorted(missing))
         )
     return assets
-
-
-def parse_sums(text: str) -> dict[str, str]:
-    sums: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _SUM_LINE.match(line.strip())
-        if match:
-            sums[match.group(2).lstrip("*")] = match.group(1)
-    return sums
 
 
 def stage_update(
@@ -111,11 +107,18 @@ def stage_update(
     *,
     read: Callable[[str, int], bytes] = _read,
 ) -> Path:
-    """Download the setup of ``version`` and keep it only if its SHA-256 matches."""
+    """Download the setup of ``version``; keep it only if its signed digest matches."""
     assets = release_assets(version, read=read)
-    expected = parse_sums(
-        read(assets[SUMS_ASSET], MAX_METADATA_BYTES).decode("utf-8", "replace")
-    ).get(SETUP_ASSET)
+    try:
+        expected = signed_sums(
+            read(assets[SUMS_FILENAME], MAX_METADATA_BYTES),
+            read(assets[SIGNATURE_FILENAME], MAX_METADATA_BYTES),
+            repository=REPOSITORY,
+            release_tag=f"v{version}",
+            keys=RELEASE_KEYS,
+        ).get(SETUP_ASSET)
+    except SignatureError as error:
+        raise UpdateError(f"release refusée : {error}") from error
     if expected is None:
         raise UpdateError("SHA256SUMS ne mentionne pas KatsuyuSetup.exe")
     body = read(assets[SETUP_ASSET], MAX_SETUP_BYTES)

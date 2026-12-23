@@ -127,9 +127,11 @@ tourne sous `SYSTEM`, consulte la dernière release stable du dépôt officiel
 court, sans jamais bloquer un job). Quand une version plus récente existe et
 que Katsuyu est **inactif** (aucun job, aucune extinction demandée par Ohana) :
 
-1. il télécharge `KatsuyuSetup.exe` et `SHA256SUMS` de cette release,
-   uniquement depuis les adresses officielles du dépôt, et garde le programme
-   seulement si son empreinte SHA-256 correspond ;
+1. il télécharge `KatsuyuSetup.exe`, `SHA256SUMS` et sa signature
+   `SHA256SUMS.sig`, uniquement depuis les adresses officielles du dépôt, et
+   garde le programme seulement si la signature vient de la clé Ohana et si
+   l'empreinte SHA-256 correspond. Il faut le client OpenSSH de Windows,
+   présent par défaut ;
 2. il lance `KatsuyuSetup.exe --update-existing --background` dans une tâche
    planifiée distincte (`Ohana-Katsuyu-Update`, `SYSTEM`) : le programme
    d'installation arrête le worker, il ne peut donc pas être son enfant ;

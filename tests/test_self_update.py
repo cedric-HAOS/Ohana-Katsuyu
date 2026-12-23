@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -12,6 +13,7 @@ import pytest
 
 from ohana_katsuyu import self_update, setup, tray
 from ohana_katsuyu.models import JobClaimResult, WorkerDocument
+from ohana_katsuyu.release_signature import find_ssh_keygen
 from ohana_katsuyu.self_update import (
     UPDATE_TASK_NAME,
     AutoUpdater,
@@ -28,7 +30,38 @@ RELEASES_API = "https://api.github.com/repos/cedric-HAOS/Ohana-Katsuyu/releases"
 PREFIX = "https://github.com/cedric-HAOS/Ohana-Katsuyu/releases/download/v9.0.0/"
 
 
-def _github(sums: str | None = None, assets_prefix: str = PREFIX):
+SUMS = f"{hashlib.sha256(SETUP).hexdigest()}  KatsuyuSetup.exe\n"
+
+
+@pytest.fixture
+def sign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Sign with a throwaway key, the only one Katsuyu knows during the test."""
+    key = tmp_path / "keys" / "release"
+    key.parent.mkdir()
+    keygen = [find_ssh_keygen(), "-q"]
+    subprocess.run([*keygen, "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    public = " ".join(key.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
+    monkeypatch.setattr(self_update, "RELEASE_KEYS", (public,))
+
+    def sign(sums: str, tag: str = "v9.0.0") -> bytes:
+        target = key.parent / "SHA256SUMS"
+        target.write_bytes(sums.encode())
+        signature = key.parent / "SHA256SUMS.sig"
+        signature.unlink(missing_ok=True)
+        namespace = f"cedric-HAOS/Ohana-Katsuyu@{tag}"
+        command = [*keygen, "-Y", "sign", "-f", str(key), "-n", namespace, str(target)]
+        subprocess.run(command, check=True, capture_output=True)
+        return signature.read_bytes()
+
+    return sign
+
+
+def _github(
+    signature: bytes | None = b"", sums: str = SUMS, assets_prefix: str = PREFIX
+):
+    names = ["KatsuyuSetup.exe", "SHA256SUMS"]
+    if signature is not None:
+        names.append("SHA256SUMS.sig")
     documents = {
         f"{RELEASES_API}/tags/v9.0.0": json.dumps(
             {
@@ -39,15 +72,12 @@ def _github(sums: str | None = None, assets_prefix: str = PREFIX):
                         "name": name,
                         "browser_download_url": f"{assets_prefix}{name}",
                     }
-                    for name in ("KatsuyuSetup.exe", "SHA256SUMS")
+                    for name in names
                 ],
             }
         ).encode(),
-        f"{PREFIX}SHA256SUMS": (
-            sums
-            if sums is not None
-            else f"{hashlib.sha256(SETUP).hexdigest()}  KatsuyuSetup.exe\n"
-        ).encode(),
+        f"{PREFIX}SHA256SUMS": sums.encode(),
+        f"{PREFIX}SHA256SUMS.sig": signature or b"",
         f"{PREFIX}KatsuyuSetup.exe": SETUP,
     }
 
@@ -57,18 +87,29 @@ def _github(sums: str | None = None, assets_prefix: str = PREFIX):
     return read
 
 
-def test_stage_keeps_the_setup_only_when_its_digest_matches(tmp_path: Path) -> None:
-    staged = stage_update("9.0.0", tmp_path, read=_github())
+def test_stage_keeps_the_setup_only_when_its_digest_matches(
+    tmp_path: Path, sign
+) -> None:
+    staged = stage_update("9.0.0", tmp_path, read=_github(sign(SUMS)))
 
     assert staged == tmp_path / "KatsuyuSetup-9.0.0.exe"
     assert staged.read_bytes() == SETUP
 
+    other = "0" * 64 + "  KatsuyuSetup.exe\n"
     with pytest.raises(UpdateError, match="SHA-256"):
-        stage_update(
-            "9.0.0",
-            tmp_path / "bad",
-            read=_github(sums="0" * 64 + "  KatsuyuSetup.exe"),
-        )
+        stage_update("9.0.0", tmp_path / "bad", read=_github(sign(other), other))
+    assert not (tmp_path / "bad").exists()
+
+
+def test_a_release_not_signed_for_this_version_is_refused(tmp_path: Path, sign) -> None:
+    for signature, message in (
+        (None, "assets absents.*SHA256SUMS.sig"),
+        (b"", "release refusée"),
+        (sign(SUMS, tag="v8.0.0"), "release refusée"),
+        (sign("0" * 64 + "  KatsuyuSetup.exe\n"), "release refusée"),
+    ):
+        with pytest.raises(UpdateError, match=message):
+            stage_update("9.0.0", tmp_path / "bad", read=_github(signature))
     assert not (tmp_path / "bad").exists()
 
 
