@@ -17,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from http.client import HTTPException
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import Lock
@@ -25,6 +26,8 @@ from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+
+from pydantic import BaseModel, ValidationError
 
 from ohana_katsuyu import __version__
 from ohana_katsuyu.ai import AiInferenceHandler
@@ -77,9 +80,31 @@ from ohana_katsuyu.updates import refresh_update_status
 
 LOGGER = logging.getLogger(__name__)
 RUNTIME_UNSUPPORTED_RETRY_SECONDS = 3600.0
+# Agent's default job lease: past it, the job has been given back to the queue.
+CONTACT_GRACE_SECONDS = 60.0
 _UNSUPPORTED_CAPABILITIES = re.compile(
     r"unsupported worker capabilities: ([a-z0-9_.]+(?:, [a-z0-9_.]+)*)"
 )
+
+
+class AgentContactLostError(RuntimeError):
+    """The running job was given up: Agent is unreachable or refused it."""
+
+
+def _is_outage(error: RuntimeError) -> bool:
+    """Tell a passing outage from an answer of Agent (4xx) that is final."""
+    cause = error.__cause__
+    return not isinstance(cause, HTTPError) or cause.code >= 500
+
+
+def _validated[T: BaseModel](model: type[T], value: dict[str, Any]) -> T:
+    """Read an Agent answer; the worker loop survives RuntimeError only."""
+    try:
+        return model.model_validate(value)
+    except ValidationError as error:
+        raise RuntimeError(
+            f"Agent answer not understood ({model.__name__}): {error}"
+        ) from error
 
 
 class KatsuyuHandler(Protocol):
@@ -116,12 +141,13 @@ class AgentClient:
             if previous_worker_id
             else None
         )
-        return WorkerDocument.model_validate(
+        return _validated(
+            WorkerDocument,
             self._post(
                 "/v1/jobs/workers/register",
                 payload,
                 extra_headers=extra_headers,
-            )
+            ),
         )
 
     def report_runtimes(self, payload: dict[str, Any]) -> bool:
@@ -165,15 +191,15 @@ class AgentClient:
             # During a staggered update, continue legacy jobs without trusting
             # an early shutdown instruction. Only /next may grant idle shutdown.
             response = self._post("/v1/jobs/claim", payload)
-        return JobClaimResult.model_validate(response)
+        return _validated(JobClaimResult, response)
 
     def heartbeat(self, job_id: str, payload: dict[str, Any]) -> JobDocument:
         path = f"/v1/jobs/{quote(job_id, safe='')}/heartbeat"
-        return JobDocument.model_validate(self._post(path, payload))
+        return _validated(JobDocument, self._post(path, payload))
 
     def complete(self, job_id: str, payload: dict[str, Any]) -> JobDocument:
         path = f"/v1/jobs/{quote(job_id, safe='')}/complete"
-        return JobDocument.model_validate(self._post(path, payload))
+        return _validated(JobDocument, self._post(path, payload))
 
     def download_job_input(
         self,
@@ -414,7 +440,7 @@ class AgentClient:
             raise RuntimeError(
                 f"Agent rejected the worker request with HTTP {error.code}: {detail}"
             ) from error
-        except (URLError, TimeoutError, OSError) as error:
+        except (URLError, TimeoutError, OSError, HTTPException) as error:
             raise RuntimeError(
                 f"Agent worker endpoint is unavailable: {error}"
             ) from error
@@ -462,6 +488,7 @@ class KatsuyuWorker:
     shutdown_veto: Callable[[], ShutdownVeto | None] | None = None
     runtime_refresh_seconds: float = 300.0
     updater: AutoUpdater | None = None
+    contact_grace_seconds: float = CONTACT_GRACE_SECONDS
     _shutdown_requested: bool = field(default=False, init=False, repr=False)
     _runtime_report: dict[str, WorkerRuntime] | None = field(
         default=None, init=False, repr=False
@@ -693,6 +720,9 @@ class KatsuyuWorker:
         except (JobCancelledError, JobTimeoutError):
             self._publish_connected_status()
             return True
+        except AgentContactLostError:
+            # Not a failure of the job: its lease lets Agent start it again.
+            raise
         except Exception as error:  # noqa: BLE001
             LOGGER.exception("Katsuyu job %s failed", job.job_id)
             completion = JobCompletion(
@@ -710,22 +740,42 @@ class KatsuyuWorker:
             # The job may have verified or broken the runtime it needed.
             self.refresh_runtimes(force=True)
 
-        current = self.client.heartbeat(
-            str(job.job_id),
-            JobHeartbeat(
-                worker_id=self.worker_id,
-                attempt=job.attempt,
-                progress=JobProgress(percent=100, stage="job.complete"),
-            ).model_dump(mode="json"),
+        # The work is done: a brief cut must not throw its result away. Agent
+        # accepts the same completion twice.
+        current = self._insist(
+            lambda: self.client.heartbeat(
+                str(job.job_id),
+                JobHeartbeat(
+                    worker_id=self.worker_id,
+                    attempt=job.attempt,
+                    progress=JobProgress(percent=100, stage="job.complete"),
+                ).model_dump(mode="json"),
+            )
         )
         if current.status in {JobStatus.CANCELLED, JobStatus.TIMEOUT}:
             self._publish_connected_status()
             return True
-        self.client.complete(str(job.job_id), completion.model_dump(mode="json"))
+        self._insist(
+            lambda: self.client.complete(
+                str(job.job_id), completion.model_dump(mode="json")
+            )
+        )
         self._publish_connected_status()
         # Ask Agent for the next job/idle decision on the following iteration.
         # A flag received before execution cannot account for new follow-up jobs.
         return True
+
+    def _insist(self, call: Callable[[], JobDocument]) -> JobDocument:
+        """Repeat one call through a brief Agent outage, never past a refusal."""
+        give_up_at = monotonic() + self.contact_grace_seconds
+        while True:
+            try:
+                return call()
+            except RuntimeError as error:
+                if not _is_outage(error) or monotonic() >= give_up_at:
+                    raise
+                LOGGER.warning("Agent unreachable, retrying: %s", error)
+                sleep(self.heartbeat_seconds)
 
     def _request_shutdown(self) -> None:
         veto = self.shutdown_veto() if self.shutdown_veto is not None else None
@@ -775,6 +825,7 @@ class KatsuyuWorker:
         progress_lock: Lock,
         read_progress: Callable[[], JobProgress],
     ) -> dict[str, Any] | None:
+        last_contact = monotonic()
         while True:
             try:
                 return future.result(timeout=self.heartbeat_seconds)
@@ -790,10 +841,21 @@ class KatsuyuWorker:
                             progress=progress,
                         ).model_dump(mode="json"),
                     )
-                except RuntimeError:
+                except RuntimeError as error:
+                    silence = monotonic() - last_contact
+                    if _is_outage(error) and silence < self.contact_grace_seconds:
+                        LOGGER.warning(
+                            "Heartbeat of job %s missed, the job goes on: %s",
+                            job.job_id,
+                            error,
+                        )
+                        continue
                     context.cancelled.set()
                     self._settle_cancelled_future(future)
-                    raise
+                    raise AgentContactLostError(
+                        f"job {job.job_id} abandoned: {error}"
+                    ) from error
+                last_contact = monotonic()
                 if current.status in {JobStatus.CANCELLED, JobStatus.TIMEOUT}:
                     context.cancelled.set()
                     self._settle_cancelled_future(future)
@@ -816,6 +878,8 @@ class KatsuyuWorker:
             future.result(timeout=5)
         except (FutureTimeout, JobCancelledError, JobTimeoutError):
             pass
+        except Exception:  # noqa: BLE001 - the job is given up either way.
+            LOGGER.debug("Cancelled job ended with an error", exc_info=True)
 
 
 def _default_root() -> Path:

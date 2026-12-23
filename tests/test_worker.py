@@ -27,6 +27,7 @@ from ohana_katsuyu.power import ShutdownVeto
 from ohana_katsuyu.status import StatusStore
 from ohana_katsuyu.worker import (
     AgentClient,
+    AgentContactLostError,
     KatsuyuWorker,
     apply_configuration,
     build_parser,
@@ -603,3 +604,99 @@ def test_worker_keeps_running_status_fresh_until_agent_cancellation(
     assert status.state == "connected"
     assert status.current_job_id is None
     assert status.current_job_type is None
+
+
+class BrieflySlowHandler:
+    def __init__(self) -> None:
+        self.runs = 0
+
+    def execute(
+        self, _parameters: dict[str, Any], context: HandlerContext | None = None
+    ) -> dict[str, Any]:
+        assert context is not None
+        self.runs += 1
+        for _ in range(20):
+            context.check()
+            sleep(0.01)
+        return {"status": "OK"}
+
+
+def _http_failure(status: int) -> RuntimeError:
+    error = RuntimeError(f"HTTP {status}")
+    error.__cause__ = HTTPError("http://agent", status, "test", {}, None)
+    return error
+
+
+class FlakyClient(FakeClient):
+    """Fail the first heartbeats and completions with the given errors."""
+
+    def __init__(self, heartbeats=(), completions=()) -> None:
+        super().__init__(job_document())
+        self.heartbeat_errors = list(heartbeats)
+        self.completion_errors = list(completions)
+
+    def heartbeat(self, job_id: str, payload: dict[str, Any]) -> JobDocument:
+        document = super().heartbeat(job_id, payload)
+        if self.heartbeat_errors:
+            raise self.heartbeat_errors.pop(0)
+        return document
+
+    def complete(self, job_id: str, payload: dict[str, Any]) -> JobDocument:
+        if self.completion_errors:
+            raise self.completion_errors.pop(0)
+        return super().complete(job_id, payload)
+
+
+def _flaky_worker(client: FakeClient, handler, grace: float = 60.0) -> KatsuyuWorker:
+    return KatsuyuWorker(
+        client=cast(AgentClient, client),
+        worker_id="katsuyu-bubule",
+        handlers={"system.health": handler},
+        heartbeat_seconds=0.02,
+        contact_grace_seconds=grace,
+    )
+
+
+def test_job_survives_missed_heartbeats() -> None:
+    client = FlakyClient(heartbeats=[RuntimeError("timed out"), _http_failure(502)])
+    handler = BrieflySlowHandler()
+
+    assert _flaky_worker(client, handler).run_once() is True
+
+    assert handler.runs == 1
+    assert [body["status"] for _, body in client.completions] == ["SUCCEEDED"]
+
+
+def test_finished_result_is_sent_again_after_a_cut() -> None:
+    client = FlakyClient(
+        heartbeats=[RuntimeError("timed out")], completions=[_http_failure(503)]
+    )
+
+    assert _flaky_worker(client, SuccessHandler()).run_once() is True
+
+    assert [body["status"] for _, body in client.completions] == ["SUCCEEDED"]
+
+
+@pytest.mark.parametrize(
+    ("errors", "grace"),
+    [
+        ([_http_failure(409)], 60.0),
+        ([RuntimeError("timed out") for _ in range(50)], 0.05),
+    ],
+)
+def test_lost_job_is_given_back_without_declaring_a_failure(errors, grace) -> None:
+    client = FlakyClient(heartbeats=errors)
+
+    with pytest.raises(AgentContactLostError):
+        _flaky_worker(client, BrieflySlowHandler(), grace).run_once()
+
+    assert client.completions == []
+
+
+def test_unknown_agent_field_does_not_stop_the_worker_loop(monkeypatch) -> None:
+    monkeypatch.setattr(
+        AgentClient, "_post", lambda *_args, **_kwargs: {"job": None, "newer": 1}
+    )
+
+    with pytest.raises(RuntimeError, match="not understood"):
+        AgentClient("http://localhost", "test-only").claim({})

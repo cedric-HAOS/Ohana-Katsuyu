@@ -190,9 +190,13 @@ l'identifiant et l'inventaire correspondent exactement au job.
 
 Les heartbeats publient la progression, renouvellent le bail et retournent
 l'état courant. Un état `CANCELLED` ou `TIMEOUT` interrompt le handler à son
-prochain point sûr. Après une perte de connexion, le traitement est arrêté et
+prochain point sûr. Après une perte de connexion prolongée, le traitement est arrêté et
 Agent récupère le job à l'expiration du bail. Les sorties déjà publiées dans le
 workspace sont vérifiées et réutilisées lors d'une reprise.
+
+Un heartbeat manqué (Agent injoignable ou erreur 5xx) n'interrompt pas le travail :
+Katsuyu réessaie pendant 60 secondes, la durée du bail, de même pour l'envoi du
+résultat. Au-delà, ou si Agent refuse, il abandonne sans déclarer d'échec.
 
 Le certificat public téléchargé n'est accepté définitivement qu'après la
 comparaison humaine de son empreinte avec Vision. Katsuyu utilise ensuite un

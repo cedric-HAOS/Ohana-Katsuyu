@@ -2,6 +2,9 @@
 
 ## Non publié
 
+- Travaux : un signal de vie manqué (Agent injoignable ou erreur 5xx) ne fait plus échouer le travail en cours. Katsuyu continue et réessaie pendant 60 s, la durée du bail accordé par l'Agent ; au-delà, ou si l'Agent refuse, il abandonne sans déclarer d'échec et l'Agent peut relancer le travail. L'envoi du résultat est lui aussi réessayé.
+- Boucle de travail : une réponse de l'Agent que Katsuyu ne comprend pas (champ inconnu d'une version plus récente) est signalée au journal et réessayée, au lieu d'arrêter le worker jusqu'au prochain démarrage du PC.
+
 ## [0.14.2] — 2026-11-06 — Rattrapage de la 0
 
 - Rattrapage de la 0.14.1 : cette version a été publiée sans le code du correctif
