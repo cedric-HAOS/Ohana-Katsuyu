@@ -2,6 +2,8 @@
 
 ## Non publié
 
+## [0.15.2] — 2026-12-26 — Journaux
+
 - Journaux : Katsuyu attend 45 secondes la réponse de l'Agent pour toutes les machines, et plus seulement pour INFRA-01. L'Agent lit lui-même le journal d'une machine Linux sans Home Assistant (LINKY-01), ce qui peut dépasser 10 secondes sur un Raspberry Pi 3.
 
 ## [0.15.1] — 2026-12-23 — Analyse IA
