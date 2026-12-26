@@ -2,6 +2,8 @@
 
 ## Non publié
 
+- Journaux : Katsuyu attend 45 secondes la réponse de l'Agent pour toutes les machines, et plus seulement pour INFRA-01. L'Agent lit lui-même le journal d'une machine Linux sans Home Assistant (LINKY-01), ce qui peut dépasser 10 secondes sur un Raspberry Pi 3.
+
 ## [0.15.1] — 2026-12-23 — Analyse IA
 
 - Analyse IA : le format imposé au moteur lie maintenant le verdict à ses listes (aucun constat pour un OK, constat et hypothèse pour un KO, contexte manquant pour un INSUFFICIENT_CONTEXT). Le modèle remplissait souvent des constats « tout va bien », que Katsuyu refuse : l'analyse échouait alors que le verdict était bon. La consigne ne change pas, car y écrire cette règle rendait Ministral sensible aux instructions placées dans les journaux.

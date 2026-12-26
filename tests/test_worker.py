@@ -80,7 +80,7 @@ def test_agent_client_sends_previous_worker_identity_only_for_migration(
 
 @pytest.mark.parametrize(
     ("source_id", "configured_timeout", "expected_timeout"),
-    [("infra-01", 10.0, 45.0), ("infra-01", 60.0, 60.0), ("ha-01", 10.0, 10.0)],
+    [("infra-01", 10.0, 45.0), ("infra-01", 60.0, 60.0), ("linky-01", 10.0, 45.0)],
 )
 def test_infra_log_read_allows_agent_journal_deadline(
     monkeypatch: Any,

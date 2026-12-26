@@ -320,13 +320,9 @@ class AgentClient:
         source_id: str,
     ) -> dict[str, Any]:
         """Read a job-bound descriptor for one bounded log source."""
-        # Agent reads the INFRA journal synchronously with a 30-second deadline.
-        # Allow that read and response transfer to finish before timing out.
-        timeout = (
-            max(self.timeout_seconds, 45.0)
-            if source_id == "infra-01"
-            else self.timeout_seconds
-        )
+        # Agent may read the journal itself before answering: its own, with a
+        # 30-second deadline, or the one of a Linux machine over SSH.
+        timeout = max(self.timeout_seconds, 45.0)
         request = Request(
             url=(
                 f"{self.base_url.rstrip('/')}/v1/jobs/{quote(job_id, safe='')}"
